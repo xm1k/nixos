@@ -130,7 +130,7 @@ function onFrameTick(deltaMs)
     if fade <= 0 then
       isFront = wantFront
       noctalia.state.set("placed", isFront)
-      noctalia.layer.configure("snow", { layer = isFront and "overlay" or "bottom" })
+      noctalia.layer.configure("snow", { layer = isFront and "overlay" or "background" })
     end
   else
     fade = math.min(1, fade + dt / FADE_IN)

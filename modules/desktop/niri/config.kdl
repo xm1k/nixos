@@ -109,7 +109,19 @@ input {
 // Settings that influence how windows are positioned and sized.
 // Find more information on the wiki:
 // https://niri-wm.github.io/niri/Configuration:-Layout
+layer-rule {
+    match namespace="^(noctalia-wallpaper|noctalia-plugin:xm1k/snow:snow)$"
+    place-within-backdrop true
+}
+
+overview {
+    workspace-shadow {
+        off
+    }
+}
+
 layout {
+    background-color "transparent"
     // Set gaps around windows in logical pixels.
     gaps 16
 
@@ -388,7 +400,7 @@ binds {
     // Open/close the Overview: a zoomed-out view of workspaces and windows.
     // You can also move the mouse into the top-left hot corner,
     // or do a four-finger swipe up on a touchpad.
-    Mod+O repeat=false { toggle-overview; }
+    Mod+Return repeat=false { toggle-overview; }
 
     Alt+Q repeat=false { close-window; }
 

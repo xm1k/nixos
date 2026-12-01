@@ -50,7 +50,7 @@ entry = "service.luau"
 [[layer]]
 id             = "snow"
 entry          = "snow.luau"
-layer          = "bottom"
+layer          = "background"
 anchors        = ["top", "bottom", "left", "right"]
 exclusive_zone = -1
 keyboard       = "none"
