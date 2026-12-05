@@ -195,7 +195,7 @@ func execute(c *Client, op *Op) (d Done, err error) {
 	}
 	switch op.Kind {
 	case "move":
-		if d.Result, err = c.move(d.Key, op.Target, loadCache()); err == nil && op.Comment != "" {
+		if d.Result, err = c.move(op, d.Key, loadCache()); err == nil && op.Comment != "" {
 			// The move is done: a failed comment is a warning, not a retry.
 			if err := c.comment(d.Key, op.Comment); err != nil {
 				d.Warn = "комментарий не добавлен: " + err.Error() + "\nтекст: " + op.Comment

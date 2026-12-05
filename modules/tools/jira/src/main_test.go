@@ -2,9 +2,14 @@ package main
 
 import (
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -164,11 +169,11 @@ func TestSwitch(t *testing.T) {
 		}
 		return out
 	}
-	_ = switchTo("RE-1", false) // already there: nothing to do
+	_ = switchTo(&Op{Kind: "move", Key: "RE-1", Target: progressColumn}, false) // already there: nothing to do
 	if m := moves(); len(m) != 0 {
 		t.Errorf("switch to current = %v", m)
 	}
-	_ = switchTo("@7", false)
+	_ = switchTo(&Op{Kind: "move", Key: "@7", Target: progressColumn}, false)
 	if m, want := moves(), []string{"RE-1>Pending", "@7>In Progress"}; !slices.Equal(m, want) {
 		t.Errorf("moves = %v, want %v", m, want)
 	}
@@ -179,5 +184,58 @@ func TestIsCurrent(t *testing.T) {
 		if got := isCurrent(arg); got != want {
 			t.Errorf("isCurrent(%q) = %v, want %v", arg, got, want)
 		}
+	}
+}
+
+func TestMoveProgressFields(t *testing.T) {
+	for _, tc := range []struct {
+		name, fields, estimate, version, wantUpdate string
+		wantError                                   bool
+	}{
+		{"missing estimate", `"fixVersions":[{"name":"v1"}]`, "", "", "", true},
+		{"missing version", `"timeoriginalestimate":3600`, "", "", "", true},
+		{"existing fields", `"timeoriginalestimate":0,"fixVersions":[{"name":"v1"}]`, "2h", "v2", "", false},
+		{"fill both", "", "2h", "v2", `{"fields":{"fixVersions":[{"name":"v2"}],"timetracking":{"originalEstimate":"2h"}}}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var requests []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				requests = append(requests, r.Method+" "+r.URL.Path)
+				switch {
+				case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/transitions"):
+					io.WriteString(w, `{"transitions":[{"id":"31","name":"Start Work","to":{"id":"3","name":"In Progress"}}]}`)
+				case r.Method == "GET":
+					io.WriteString(w, `{"fields":{`+tc.fields+`}}`)
+				case r.Method == "PUT":
+					body, err := io.ReadAll(r.Body)
+					if err != nil || string(body) != tc.wantUpdate {
+						t.Errorf("update body = %s, error = %v", body, err)
+					}
+				}
+			}))
+			defer server.Close()
+			c := &Client{Config: &Config{URL: server.URL}, hc: *server.Client()}
+			op := &Op{Target: "31", Estimate: tc.estimate, FixVersion: tc.version}
+			_, err := c.move(op, "RE-1", testCache())
+			if (err != nil) != tc.wantError {
+				t.Fatalf("move error = %v, want error %v", err, tc.wantError)
+			}
+			path := issuePath("RE-1")
+			want := []string{"GET " + path + "/transitions", "GET " + path}
+			if tc.wantUpdate != "" {
+				want = append(want, "PUT "+path)
+			}
+			if !tc.wantError {
+				want = append(want, "POST "+path+"/transitions")
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if !slices.Equal(requests, want) {
+				t.Errorf("requests = %v, want %v", requests, want)
+			}
+		})
 	}
 }

@@ -178,6 +178,8 @@ type Issue struct {
 		IssueType, Priority                    *Named
 		Assignee, Reporter, Creator            *User
 		Labels                                 []string
+		TimeOriginalEstimate                   *int
+		FixVersions                            []Version
 		Comment                                *struct {
 			Comments []Comment
 			Total    int
@@ -416,16 +418,53 @@ func (c *Client) create(n NewIssue) (key string, warns []string, err error) {
 	return r.Key, warns, nil
 }
 
+func progressStatus(cache *Cache, status Status) bool {
+	col := cache.columnOf(status.ID)
+	return strings.EqualFold(status.Name, progressColumn) ||
+		col >= 0 && strings.EqualFold(cache.Columns[col].Name, progressColumn)
+}
+
 // move transitions an issue to target: a transition, status or board column
 // name. Without a direct transition into the target column the issue steps
 // through the columns between the current and the target one.
-func (c *Client) move(key, target string, cache *Cache) (string, error) {
+func (c *Client) move(op *Op, key string, cache *Cache) (string, error) {
+	target := op.Target
+	transition := func(t *Transition) error {
+		if progressStatus(cache, t.To) {
+			is, err := c.issue(key, "timeoriginalestimate", "fixVersions")
+			if err != nil {
+				return err
+			}
+			fields := map[string]any{}
+			if is.Fields.TimeOriginalEstimate == nil {
+				if op.Estimate == "" {
+					return fmt.Errorf("%s: для In Progress укажите Original estimate (--estimate)", key)
+				}
+				if err := validEstimate(op.Estimate); err != nil {
+					return err
+				}
+				fields["timetracking"] = map[string]string{"originalEstimate": op.Estimate}
+			}
+			if len(is.Fields.FixVersions) == 0 {
+				if strings.TrimSpace(op.FixVersion) == "" {
+					return fmt.Errorf("%s: для In Progress укажите Fix Version (--fix-version)", key)
+				}
+				fields["fixVersions"] = []map[string]string{{"name": op.FixVersion}}
+			}
+			if len(fields) > 0 {
+				if err := c.do("PUT", issuePath(key), map[string]any{"fields": fields}, nil); err != nil {
+					return err
+				}
+			}
+		}
+		return c.transition(key, t.ID)
+	}
 	ts, err := c.transitions(key)
 	if err != nil {
 		return "", err
 	}
 	if t := findTransition(ts, target); t != nil {
-		return t.To.Name, c.transition(key, t.ID)
+		return t.To.Name, transition(t)
 	}
 	tc := cache.columnIndex(target)
 	if tc < 0 {
@@ -445,7 +484,7 @@ func (c *Client) move(key, target string, cache *Cache) (string, error) {
 		if t == nil {
 			return "", fmt.Errorf("из «%s» нет пути в колонку «%s»", st.Name, cache.Columns[tc].Name)
 		}
-		if err := c.transition(key, t.ID); err != nil {
+		if err := transition(t); err != nil {
 			return "", fmt.Errorf("шаг «%s»: %w", t.Name, err)
 		}
 		if st = t.To; cache.columnOf(st.ID) != tc {

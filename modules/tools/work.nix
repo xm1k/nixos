@@ -15,7 +15,7 @@ let
       /opt/cprongate/ngateconsoleclient \
         -u da.smirnov \
         -p '$WORK_PASS' \
-        -v https://spb.gw.yadro.com -I > /dev/null 2>&1 &
+        -v https://nn.gw.yadro.com -I > /dev/null 2>&1 &
     "
 
     for i in $(seq 1 60); do

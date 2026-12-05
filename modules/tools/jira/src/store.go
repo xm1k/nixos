@@ -83,8 +83,8 @@ type Op struct {
 	Summary        string    `json:",omitempty"` // issue title, for display
 	Target         string    `json:",omitempty"` // move: column / status / transition
 	Comment        string    `json:",omitempty"` // comment text; move: added after the transition
-	Estimate, Epic string    `json:",omitempty"` // set
-	FixVersion     string    `json:",omitempty"` // set; with Epic none, "" is the nearest version
+	Estimate, Epic string    `json:",omitempty"` // set; Estimate also fills a missing estimate on move
+	FixVersion     string    `json:",omitempty"` // set or fill missing on move; with Epic none, "" is the nearest version
 	Issue          *NewIssue `json:",omitempty"` // create
 	Error          string    `json:",omitempty"` // last error
 }

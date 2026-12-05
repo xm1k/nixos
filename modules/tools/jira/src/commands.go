@@ -292,6 +292,10 @@ func askVersion() (string, error) {
 		fmt.Fprintln(os.Stderr, dim("версий нет в кэше (jira sync) — fix version будет ближайшая"))
 		return "", nil
 	}
+	return chooseVersion("Fix version (задача без эпика)", vs)
+}
+
+func chooseVersion(header string, vs []Version) (string, error) {
 	options := make([]string, len(vs))
 	for i, v := range vs {
 		options[i] = v.Name
@@ -300,7 +304,7 @@ func askVersion() (string, error) {
 		}
 	}
 	options[0] += "  (ближайшая)"
-	i, err := choose("Fix version (задача без эпика)", options)
+	i, err := choose(header, options)
 	if err != nil {
 		return "", err
 	}
@@ -398,6 +402,13 @@ func createCmd() *cobra.Command {
 					}
 				}
 			}
+			move := &Op{Kind: "move", Target: progressColumn, Estimate: n.Estimate, FixVersion: n.FixVersion}
+			if doSwitch {
+				if err := requireProgressFields(move, n.Summary, n.Project, false, false, !noAsk && interactive()); err != nil {
+					return err
+				}
+				n.Estimate, n.FixVersion = move.Estimate, move.FixVersion
+			}
 			op := &Op{Kind: "create", Issue: &n}
 			if err := submit(op, wait); err != nil || !doSwitch {
 				return err
@@ -405,7 +416,8 @@ func createCmd() *cobra.Command {
 			if !wait { // queued: the move goes after the create and finds the key by @id
 				op.Key = "@" + strconv.Itoa(op.ID)
 			}
-			return switchTo(op.Key, wait)
+			move.Key = op.Key
+			return switchTo(move, wait)
 		},
 	}
 	f := cmd.Flags()
@@ -425,7 +437,7 @@ func createCmd() *cobra.Command {
 
 func moveCmd() *cobra.Command {
 	var wait, many bool
-	var comment string
+	var comment, estimate, version string
 	cmd := &cobra.Command{
 		Use:     "move [задача] [колонка|статус|номер колонки]",
 		Aliases: []string{"mv", "m"},
@@ -499,18 +511,124 @@ func moveCmd() *cobra.Command {
 			if comment, err = moveComment(cache, label, target, comment); err != nil {
 				return err
 			}
+			var ops []*Op
 			for _, key := range keys {
-				if err := submit(&Op{Kind: "move", Key: key, Target: target, Comment: comment}, wait); err != nil {
+				op := &Op{Kind: "move", Key: key, Target: target, Comment: comment, Estimate: estimate, FixVersion: version}
+				if err := prepareMove(cache, op); err != nil {
 					return fmt.Errorf("%s: %w", key, err)
+				}
+				ops = append(ops, op)
+			}
+			for _, op := range ops {
+				if err := submit(op, wait); err != nil {
+					return fmt.Errorf("%s: %w", op.Key, err)
 				}
 			}
 			return nil
 		},
 	}
 	cmd.Flags().BoolVarP(&wait, "wait", "w", false, "дождаться ответа Jira, без очереди")
+	progressFlags(cmd, &estimate, &version)
 	cmd.Flags().BoolVarP(&many, "many", "m", false, "выбрать несколько задач (Пробел — отметить, Enter — готово); аргументы — общая колонка")
 	cmd.Flags().StringVarP(&comment, "comment", "c", "", "комментарий после переноса ('-' — из stdin)")
 	return cmd
+}
+
+func progressFlags(cmd *cobra.Command, estimate, version *string) {
+	cmd.Flags().StringVarP(estimate, "estimate", "E", "", "заполнить отсутствующую Original estimate при переходе в In Progress")
+	cmd.Flags().StringVarP(version, "fix-version", "V", "", "заполнить отсутствующую Fix Version при переходе в In Progress")
+	_ = cmd.RegisterFlagCompletionFunc("fix-version", completeVersions)
+}
+
+func requireProgressFields(op *Op, label, project string, hasEstimate, hasVersion, prompt bool) error {
+	op.Estimate = strings.TrimSpace(op.Estimate)
+	op.FixVersion = strings.TrimSpace(op.FixVersion)
+	if !hasEstimate && op.Estimate == "" && prompt {
+		var err error
+		op.Estimate, err = ask(label+" — Original estimate (обязательно)", "30m, 2h, 1d 4h")
+		if err != nil {
+			return err
+		}
+	}
+	if !hasEstimate && op.Estimate == "" {
+		return errors.New("для In Progress укажите Original estimate (--estimate)")
+	}
+	if err := validEstimate(op.Estimate); err != nil {
+		return err
+	}
+	if !hasVersion && op.FixVersion == "" && prompt {
+		c, err := newClient()
+		if err != nil {
+			return err
+		}
+		vs, err := c.versions(project)
+		if err != nil {
+			return err
+		}
+		if len(vs) == 0 {
+			return fmt.Errorf("в проекте %s нет открытых версий, укажите --fix-version", project)
+		}
+		op.FixVersion, err = chooseVersion(label+" — Fix Version (обязательно)", vs)
+		if err != nil {
+			return err
+		}
+	}
+	if !hasVersion && op.FixVersion == "" {
+		return errors.New("для In Progress укажите Fix Version (--fix-version)")
+	}
+	return nil
+}
+
+func prepareMove(cache *Cache, op *Op) error {
+	targetColumn := cache.columnIndex(op.Target)
+	progressColumnIndex := cache.columnIndex(progressColumn)
+	toProgress := strings.EqualFold(op.Target, progressColumn) ||
+		targetColumn >= 0 && targetColumn == progressColumnIndex
+	if strings.HasPrefix(op.Key, "@") {
+		for _, pending := range loadQueue().Pending {
+			if pending.Kind == "create" && op.Key == "@"+strconv.Itoa(pending.ID) {
+				if !toProgress {
+					return nil
+				}
+				n := pending.Issue
+				return requireProgressFields(op, issueLabel(cache, op.Key), n.Project,
+					n.Estimate != "", n.Epic == "" && n.FixVersion != "", interactive())
+			}
+		}
+	}
+	key, err := resolveRef(op.Key)
+	if err != nil {
+		return err
+	}
+	c, err := newClient()
+	if err != nil {
+		return err
+	}
+	ts, err := c.transitions(key)
+	if err != nil {
+		return err
+	}
+	if t := findTransition(ts, op.Target); t != nil {
+		toProgress = progressStatus(cache, t.To)
+	} else if targetColumn >= 0 {
+		is, err := c.issue(key, "status")
+		if err != nil {
+			return err
+		}
+		cur := cache.columnOf(is.status().ID)
+		step := nextStep(ts, cache, cur, targetColumn)
+		toProgress = cur != targetColumn && (toProgress || step != nil && progressStatus(cache, step.To))
+	}
+	if !toProgress {
+		return nil
+	}
+	is, err := c.issue(key, "timeoriginalestimate", "fixVersions")
+	if err != nil {
+		return err
+	}
+	project, _, _ := strings.Cut(key, "-")
+	return requireProgressFields(op, issueLabel(cache, key), project,
+		is.Fields.TimeOriginalEstimate != nil, len(is.Fields.FixVersions) > 0, interactive())
 }
 
 // moveComment reads the -c text ('-' = stdin); a move into a closing column
@@ -540,7 +658,8 @@ const (
 )
 
 // switchTo puts key into In Progress; whatever else is there goes to Pending.
-func switchTo(key string, wait bool) error {
+func switchTo(op *Op, wait bool) error {
+	key := op.Key
 	cur := inProgress(loadCache())
 	for _, is := range cur {
 		if is.Key != key {
@@ -553,11 +672,12 @@ func switchTo(key string, wait bool) error {
 		fmt.Println(dim(issueLabel(loadCache(), key) + " уже в " + progressColumn))
 		return nil
 	}
-	return submit(&Op{Kind: "move", Key: key, Target: progressColumn}, wait)
+	return submit(op, wait)
 }
 
 func switchCmd() *cobra.Command {
 	var wait bool
+	var estimate, version string
 	cmd := &cobra.Command{
 		Use:     "switch [задача]",
 		Aliases: []string{"sw"},
@@ -572,9 +692,16 @@ func switchCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return switchTo(key, wait)
+			op := &Op{Kind: "move", Key: key, Target: progressColumn, Estimate: estimate, FixVersion: version}
+			if !containsKey(inProgress(loadCache()), key) {
+				if err := prepareMove(loadCache(), op); err != nil {
+					return fmt.Errorf("%s: %w", key, err)
+				}
+			}
+			return switchTo(op, wait)
 		},
 	}
+	progressFlags(cmd, &estimate, &version)
 	cmd.Flags().BoolVarP(&wait, "wait", "w", false, "дождаться ответа Jira, без очереди")
 	return cmd
 }
