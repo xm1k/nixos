@@ -13,31 +13,11 @@
   nixpkgs.hostPlatform = lib.mkDefault "x86_64-linux";
   hardware.cpu.intel.updateMicrocode = lib.mkDefault config.hardware.enableRedistributableFirmware;
 
-  services.xserver.videoDrivers = [ "nvidia" ];
-
+  services.xserver.videoDrivers = ["amdgpu"];
+  
   hardware.graphics = {
     enable = true;
     enable32Bit = true;
-    extraPackages = with pkgs; [
-      nvidia-vaapi-driver
-    ];
-  };
-
-  hardware.nvidia = {
-    modesetting.enable = true;
-    
-    powerManagement.enable = false;
-    powerManagement.finegrained = false;
-
-    open = false;
-    
-    nvidiaSettings = true;
-    
-    package = config.boot.kernelPackages.nvidiaPackages.stable;
-  };
-
-  environment.variables = {
-    LIBVA_DRIVER_NAME = "nvidia";
   };
 
   hardware.bluetooth = {
