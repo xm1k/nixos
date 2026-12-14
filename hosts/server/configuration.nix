@@ -34,7 +34,7 @@
     };
   };
 
-  networking.hostName = "desktop";
+  networking.hostName = "server";
 
   virtualisation.podman = {
     enable = true;

@@ -10,7 +10,6 @@
     [ # Include the results of the hardware scan.
       ./network.nix
       ./screen.nix
-      ./games.nix
       ../../secrets/secrets-manager.nix
       ../../modules/tools/bambu.nix
       ../../modules/tools/ngate-container.nix
