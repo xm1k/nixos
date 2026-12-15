@@ -20,6 +20,8 @@ in
       ];
 
       settings = {
+				# доверять корневым сертификатам из системного хранилища (CA Yadro / russian trusted)
+				"security.enterprise_roots.enabled" = true;
 
 				"layers.acceleration.force-enabled" = true;
 				"gfx.canvas.accelerated" = true;

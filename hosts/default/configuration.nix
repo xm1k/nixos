@@ -102,6 +102,8 @@
 	security.pki.certificateFiles = [ 
     "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt"
     ./certs/work.crt
+    ./certs/russian_trusted_root_ca_pem.crt
+    ./certs/russian_trusted_sub_ca_pem.crt
   ];
 
 	environment.variables = {
