@@ -21,6 +21,7 @@
       ../../modules/tools/bmusic
       ../../modules/tools/dns
       ../../modules/tools/codex
+      ../../modules/games/base.nix
     ];
 
 
