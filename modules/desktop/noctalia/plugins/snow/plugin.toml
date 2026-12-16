@@ -50,7 +50,8 @@ entry = "service.luau"
 [[layer]]
 id             = "snow"
 entry          = "snow.luau"
-layer          = "background"
+layer          = "bottom" # above the wallpaper (same-layer order is undefined), below windows
+output         = "all" # one surface per monitor (default is the focused one only)
 anchors        = ["top", "bottom", "left", "right"]
 exclusive_zone = -1
 keyboard       = "none"

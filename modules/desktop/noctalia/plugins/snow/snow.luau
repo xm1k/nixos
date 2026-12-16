@@ -8,6 +8,9 @@
 -- surplus ones finish falling and are not respawned.
 -- State "front" (idle) fades the snow out, moves the surface to the overlay
 -- layer (in front of windows) and fades it back in - and the reverse.
+-- "Back" is the bottom layer, not background: background also holds the
+-- wallpaper and the stacking order inside one layer is not defined, so on
+-- some outputs the snow ended up hidden under it.
 
 local MAX     = noctalia.getConfig("max_flakes") or 150
 local SPEED   = noctalia.getConfig("speed") or 1.0
@@ -130,7 +133,7 @@ function onFrameTick(deltaMs)
     if fade <= 0 then
       isFront = wantFront
       noctalia.state.set("placed", isFront)
-      noctalia.layer.configure("snow", { layer = isFront and "overlay" or "background" })
+      noctalia.layer.configure("snow", { layer = isFront and "overlay" or "bottom" })
     end
   else
     fade = math.min(1, fade + dt / FADE_IN)
