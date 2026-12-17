@@ -12,6 +12,9 @@
       # move-column/window-to-workspace-up на первом воркспейсе создаёт новый
       # воркспейс сверху (вместо no-op). Заменяет скрипт niri-shift-workspaces-down.
       ../../modules/desktop/niri/niri-move-up-new-workspace.patch
+      # Вертикальные (портретные) мониторы: новые окна на всю ширину, по два
+      # в колонке друг под другом, дальше — новая колонка правее.
+      ../../modules/desktop/niri/niri-portrait-stack.patch
     ];
   });
 

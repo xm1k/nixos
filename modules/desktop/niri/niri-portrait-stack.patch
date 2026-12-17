@@ -1,0 +1,65 @@
+--- a/src/layout/scrolling.rs	2026-12-17 11:40:50.642801178 +0300
++++ b/src/layout/scrolling.rs	2026-12-17 11:40:50.732061559 +0300
+@@ -874,6 +874,21 @@
+         is_full_width: bool,
+         anim_config: Option<niri_config::Animation>,
+     ) {
++        // Portrait output: stack up to two full-width windows per column, then go right.
++        if col_idx.is_none()
++            && !self.columns.is_empty()
++            && self.portrait_can_stack_into(self.active_column_idx, &tile)
++        {
++            self.add_tile_to_column(self.active_column_idx, None, tile, activate);
++            return;
++        }
++
++        let width = if self.is_portrait() {
++            ColumnWidth::Proportion(1.)
++        } else {
++            width
++        };
++
+         let column = Column::new_with_tile(
+             tile,
+             self.view_size,
+@@ -887,6 +902,27 @@
+         self.add_column(col_idx, column, activate, anim_config);
+     }
+ 
++    /// The view is taller than it is wide (rotated monitor).
++    fn is_portrait(&self) -> bool {
++        self.view_size.h > self.view_size.w
++    }
++
++    /// On a portrait view, whether a new tile should go into column `col_idx` (below its only
++    /// window) instead of a new column.
++    fn portrait_can_stack_into(&self, col_idx: usize, tile: &Tile<W>) -> bool {
++        if !self.is_portrait() {
++            return false;
++        }
++        let Some(col) = self.columns.get(col_idx) else {
++            return false;
++        };
++        col.tiles.len() == 1
++            && col.display_mode == ColumnDisplay::Normal
++            && !col.is_pending_fullscreen
++            && !col.is_pending_maximized
++            && tile.window().pending_sizing_mode().is_normal()
++    }
++
+     pub fn add_tile_to_column(
+         &mut self,
+         col_idx: usize,
+@@ -955,6 +991,12 @@
+             .iter()
+             .position(|col| col.contains(right_of))
+             .unwrap();
++
++        if self.portrait_can_stack_into(right_of_idx, &tile) {
++            self.add_tile_to_column(right_of_idx, None, tile, activate);
++            return;
++        }
++
+         let col_idx = right_of_idx + 1;
+ 
+         self.add_tile(Some(col_idx), tile, activate, width, is_full_width, None);
