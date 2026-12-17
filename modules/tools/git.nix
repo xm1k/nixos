@@ -1,13 +1,28 @@
 { ... }:
 
 {
-  # Пишет ~/.config/git/config; ~/.gitconfig (user, safe) и /etc/gitconfig (креды) тоже читаются.
+  # Пишет ~/.config/git/config; ~/.gitconfig (safe) и /etc/gitconfig (креды) тоже читаются.
   programs.git = {
     enable = true;
     settings = {
+      # По умолчанию — личная идентичность
+      user = {
+        name = "xm1k";
+        email = "xmik2021@gmail.com";
+      };
       # `git push` в новой ветке сам делает -u origin <ветка>
       push.autoSetupRemote = true;
     };
+    # В ~/work — рабочая идентичность
+    includes = [
+      {
+        condition = "gitdir:~/work/";
+        contents.user = {
+          name = "da.smirnov";
+          email = "da.smirnov@yadro.com";
+        };
+      }
+    ];
   };
 
   programs.bash.initExtra = ''
