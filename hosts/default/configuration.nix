@@ -20,6 +20,7 @@
       ../../modules/tools/netbox
       ../../modules/tools/bmusic
       ../../modules/tools/dns
+      ../../modules/tools/mon
       ../../modules/tools/codex
       ../../modules/games/base.nix
     ];

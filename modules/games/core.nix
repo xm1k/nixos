@@ -3,6 +3,8 @@
 # Пользовательские gaming-инструменты (home-manager). Системная часть gaming —
 # в modules/games/desktop.nix (импортируется только на хосте desktop).
 {
+  imports = [ ./bg-guard ];   # so-bg-guard: урезание/мьют/анти-AFK фоновых игр
+
   home.packages = with pkgs; [
     mangohud
     protonup-qt

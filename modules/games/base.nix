@@ -8,6 +8,8 @@ in
 # в modules/games/desktop.nix (импортируется только на хосте desktop).
 {
   # ── Steam ────────────────────────────────────────────────────────────────
+  imports = [ ./steam-instance.nix ];   # steam-instance <id>: параллельные Steam
+
   programs.steam = {
     enable = true;
     remotePlay.openFirewall = true;
