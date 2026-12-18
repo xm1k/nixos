@@ -9,8 +9,10 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"text/tabwriter"
 	"time"
+	"unsafe"
 
 	"github.com/spf13/cobra"
 )
@@ -102,25 +104,31 @@ func printList(all bool, kind string) error {
 	sort.SliceStable(issues, func(i, j int) bool {
 		return cache.columnOf(issues[i].StatusID) < cache.columnOf(issues[j].StatusID)
 	})
-	w := table()
+	byCol := map[int][]boardCell{}
 	for _, is := range issues {
 		to, isMoving := moving[is.Key]
 		if !keep(cache.isEpic(is)) || !all && hidden(is) && !isMoving {
 			continue
 		}
-		status := statusPaint(is.Status, is.Category)
+		head := strconv.Itoa(is.ID) + " " + is.Key
+		colored := idLabel(is.ID) + " " + dim(is.Key)
+		if is.ID <= 0 {
+			head, colored = is.Key, dim(is.Key)
+		}
 		if isMoving {
-			status = dim(is.Status+" →") + " " + yellow(to+" ⏳")
+			head += " → " + to + " ⏳"
+			colored += " " + yellow("→ "+to+" ⏳")
 			delete(moving, is.Key)
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", idLabel(is.ID), dim(is.Key), status, is.Summary)
+		c := cache.columnOf(is.StatusID)
+		byCol[c] = append(byCol[c], boardCell{head, colored, is.Summary, is.Category})
 	}
+	printBoard(cache, byCol)
 	for key, to := range moving { // issues not in the cache (yet)
 		if kind == "" {
-			fmt.Fprintf(w, "\t%s\t%s\t\n", dim(key), yellow("→ "+to+" ⏳"))
+			fmt.Printf("%s  %s\n", dim(key), yellow("→ "+to+" ⏳"))
 		}
 	}
-	w.Flush()
 	if len(q.Failed) > 0 {
 		fmt.Printf("%s ошибок в очереди: %d — %s\n", red("✗"), len(q.Failed), dim("jira q"))
 	}
@@ -1112,4 +1120,116 @@ func completeMove(cmd *cobra.Command, args []string, s string) ([]string, cobra.
 		out = append(out, col.Name+"\tколонка "+strconv.Itoa(i+1))
 	}
 	return out, cobra.ShellCompDirectiveNoFileComp
+}
+
+type boardCell struct{ plain, colored, summary, category string }
+
+// termWidth: $COLUMNS, else the real terminal size, else 100.
+func termWidth() int {
+	if n, err := strconv.Atoi(os.Getenv("COLUMNS")); err == nil && n > 0 {
+		return n
+	}
+	var ws struct{ Row, Col, X, Y uint16 }
+	for _, f := range []*os.File{os.Stdout, os.Stderr, os.Stdin} {
+		if _, _, e := syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), syscall.TIOCGWINSZ, uintptr(unsafe.Pointer(&ws))); e == 0 && ws.Col > 0 {
+			return int(ws.Col)
+		}
+	}
+	return 100
+}
+
+func padTo(plain, colored string, w int) string {
+	if n := len([]rune(plain)); n < w {
+		return colored + strings.Repeat(" ", w-n)
+	}
+	return colored
+}
+
+// printBoard prints non-empty board columns side by side; each column is only
+
+// as wide as its content and everything is squeezed into the terminal width.
+func printBoard(cache *Cache, byCol map[int][]boardCell) {
+	var idx []int
+	for i := range byCol {
+		idx = append(idx, i)
+	}
+	sort.Ints(idx)
+	if len(idx) == 0 {
+		return
+	}
+	title := func(i int) string {
+		name := "Other"
+		if i >= 0 && i < len(cache.Columns) {
+			name = cache.Columns[i].Name
+		}
+		return fmt.Sprintf("%s (%d)", name, len(byCol[i]))
+	}
+	const gap, maxW, minW = 3, 40, 14
+	widths := make([]int, len(idx))
+	total := gap * (len(idx) - 1)
+	for k, i := range idx {
+		wd := len([]rune(title(i)))
+		for _, c := range byCol[i] {
+			wd = max(wd, len([]rune(c.plain)), len([]rune(clip(c.summary, maxW))))
+		}
+		widths[k] = min(wd, maxW)
+		total += widths[k]
+	}
+	avail := termWidth() - 1
+	for total > avail { // shave the widest column until it fits
+		w := 0
+		for k := range widths {
+			if widths[k] > widths[w] {
+				w = k
+			}
+		}
+		if widths[w] <= minW {
+			break
+		}
+		widths[w]--
+		total--
+	}
+	rows := 0
+	for _, i := range idx {
+		rows = max(rows, len(byCol[i]))
+	}
+	sep := strings.Repeat(" ", gap)
+	line := func(f func(k, i int) (string, string)) {
+		parts := make([]string, len(idx))
+		for k, i := range idx {
+			plain, colored := f(k, i)
+			parts[k] = padTo(plain, colored, widths[k])
+		}
+		fmt.Println(strings.TrimRight(strings.Join(parts, sep), " "))
+	}
+	line(func(k, i int) (string, string) {
+		t := clip(title(i), widths[k])
+		return t, bold(statusPaint(t, byCol[i][0].category))
+	})
+	line(func(k, _ int) (string, string) {
+		r := strings.Repeat("─", widths[k])
+		return r, dim(r)
+	})
+	for r := 0; r < rows; r++ {
+		if r > 0 {
+			line(func(int, int) (string, string) { return "", "" })
+		}
+		line(func(k, i int) (string, string) {
+			if r >= len(byCol[i]) {
+				return "", ""
+			}
+			c := byCol[i][r]
+			if len([]rune(c.plain)) > widths[k] {
+				return clip(c.plain, widths[k]), dim(clip(c.plain, widths[k]))
+			}
+			return c.plain, c.colored
+		})
+		line(func(k, i int) (string, string) {
+			if r >= len(byCol[i]) {
+				return "", ""
+			}
+			t := clip(byCol[i][r].summary, widths[k])
+			return t, t
+		})
+	}
 }
