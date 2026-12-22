@@ -299,6 +299,10 @@ func TestMoveAssignedFields(t *testing.T) {
 		{"missing version", `"timeoriginalestimate":3600`, "", "", true},
 		{"fill version", ``, "v2", `{"fields":{"fixVersions":[{"name":"v2"}]}}`, false},
 		{"existing version", `"fixVersions":[{"name":"v1"}]`, "", "", false},
+		{"backlog version", `"fixVersions":[{"name":"Backlog"}]`, "", "", true},
+		{"replace backlog", `"fixVersions":[{"name":"Backlog"}]`, "v2", `{"fields":{"fixVersions":[{"name":"v2"}]}}`, false},
+		{"mixed backlog", `"fixVersions":[{"name":"Backlog"},{"name":"Spring-26"}]`, "", "", true},
+		{"backlog flag", ``, "Backlog", "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var mu sync.Mutex
@@ -355,7 +359,12 @@ func TestPrepareMoveAssigned(t *testing.T) {
 		{"assigned fills version", "assigned", "2", "assigned", ``, "", "v2", ""},
 		{"assigned existing version", "assigned", "2", "assigned", `"fixVersions":[{"name":"v1"}]`, "", "", ""},
 		{"assigned by transition name", "Go", "2", "Reopened", ``, "", "", "для Assigned укажите Fix Version"},
+		{"assigned backlog version", "assigned", "2", "assigned", `"fixVersions":[{"name":"Backlog"}]`, "", "", "замените Fix Version Backlog"},
+		{"assigned backlog filled", "assigned", "2", "assigned", `"fixVersions":[{"name":"Backlog"}]`, "", "v2", ""},
+		{"assigned backlog and release", "assigned", "2", "assigned", `"fixVersions":[{"name":"Backlog"},{"name":"Spring-26"}]`, "", "", "замените Fix Version Backlog"},
+		{"assigned backlog flag", "assigned", "2", "assigned", ``, "", "Backlog", "не может быть Backlog"},
 		{"progress missing estimate", "In Progress", "3", "In Progress", `"fixVersions":[{"name":"v1"}]`, "", "", "для In Progress укажите Original estimate"},
+		{"progress backlog version", "In Progress", "3", "In Progress", `"timeoriginalestimate":3600,"fixVersions":[{"name":"Backlog"}]`, "", "", "замените Fix Version Backlog"},
 		{"progress filled", "In Progress", "3", "In Progress", ``, "2h", "v2", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -391,11 +400,74 @@ func TestPrepareMoveAssigned(t *testing.T) {
 	}
 }
 
+func TestMoveIssueOptionsSkipEpics(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	spawnWorker = func() error { return nil }
+	c := testCache()
+	c.Issues = []Item{
+		{ID: 1, Key: "RE-1", Summary: "Task", Status: "Open", StatusID: "1", Category: "new", Type: "Task"},
+		{ID: 2, Key: "RE-2", Summary: "Epic", Status: "Open", StatusID: "1", Category: "new", Type: "Epic"},
+		{ID: 3, Key: "RE-3", Summary: "Known epic", Status: "Open", StatusID: "1", Category: "new", Type: "Task"},
+	}
+	c.Epics = []Item{{ID: 3, Key: "RE-3", Summary: "Known epic"}}
+	if err := saveCache(c); err != nil {
+		t.Fatal(err)
+	}
+	_ = enqueue(&Op{Kind: "create", Issue: &NewIssue{Summary: "Queued epic", Type: "Epic"}})
+	_ = enqueue(&Op{Kind: "create", Issue: &NewIssue{Summary: "Queued task", Type: "Task"}})
+	_, keys := issueOptions(false)
+	for _, want := range []string{"RE-1", "@2"} {
+		if !slices.Contains(keys, want) {
+			t.Errorf("ticket options = %v, want %s", keys, want)
+		}
+	}
+	for _, unexpected := range []string{"RE-2", "RE-3", "@1"} {
+		if slices.Contains(keys, unexpected) {
+			t.Errorf("ticket options = %v, must not contain %s", keys, unexpected)
+		}
+	}
+	_, all := issueOptions(true)
+	if !slices.Contains(all, "RE-2") || !slices.Contains(all, "RE-3") || !slices.Contains(all, "@1") {
+		t.Errorf("options with epics = %v", all)
+	}
+}
+
 func TestIsCurrent(t *testing.T) {
 	for arg, want := range map[string]bool{"cur": true, "CUR": true, " current ": true, "3": false, "RE-1": false, "curr": false} {
 		if got := isCurrent(arg); got != want {
 			t.Errorf("isCurrent(%q) = %v, want %v", arg, got, want)
 		}
+	}
+}
+
+func TestFixVersionState(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		vs   []Version
+		want fixVersionState
+	}{
+		{"missing", nil, fixVersionMissing},
+		{"ok", []Version{{Name: "v1"}}, fixVersionOK},
+		{"backlog", []Version{{Name: "Backlog"}}, fixVersionBacklog},
+		{"mixed backlog", []Version{{Name: "Backlog"}, {Name: "Spring-26"}}, fixVersionBacklog},
+	} {
+		if got := issueFixVersionState(tc.vs); got != tc.want {
+			t.Errorf("%s: issueFixVersionState = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+	vs := nonBacklogVersions([]Version{{Name: "Winter-27"}, {Name: "Backlog"}, {Name: "Spring-27"}})
+	if len(vs) != 2 || vs[0].Name != "Winter-27" || vs[1].Name != "Spring-27" {
+		t.Errorf("nonBacklogVersions = %+v", vs)
+	}
+	if got := createFixVersionState(&NewIssue{FixVersion: "Backlog"}); got != fixVersionBacklog {
+		t.Errorf("create backlog = %v", got)
+	}
+	if got := createFixVersionState(&NewIssue{FixVersion: "v1"}); got != fixVersionOK {
+		t.Errorf("create version = %v", got)
+	}
+	if got := createFixVersionState(&NewIssue{Epic: "RE-1", FixVersion: "v1"}); got != fixVersionMissing {
+		t.Errorf("create with epic = %v", got)
 	}
 }
 

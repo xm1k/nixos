@@ -272,13 +272,17 @@ func keyArg(arg, header string) (string, error) {
 
 // issueArg takes the issue from args[0] or lets me pick one.
 func issueArg(args []string, header string) (string, error) {
+	return issueArgFiltered(args, header, true)
+}
+
+func issueArgFiltered(args []string, header string, includeEpics bool) (string, error) {
 	if len(args) > 0 {
 		return keyArg(args[0], header)
 	}
 	if !interactive() {
 		return "", errors.New("укажите задачу: номер из jira list или ключ")
 	}
-	options, keys := issueOptions()
+	options, keys := issueOptions(includeEpics)
 	i, err := choose(header, options)
 	if err != nil {
 		return "", err
@@ -286,9 +290,9 @@ func issueArg(args []string, header string) (string, error) {
 	return keys[i], nil
 }
 
-func issueOptions() (options, keys []string) {
+func issueOptions(includeEpics bool) (options, keys []string) {
 	for _, op := range loadQueue().Pending {
-		if op.Kind == "create" {
+		if op.Kind == "create" && (includeEpics || !isEpicType(op.Issue.Type)) {
 			ref := "@" + strconv.Itoa(op.ID)
 			options, keys = append(options, ref+"  "+clip(op.Issue.Summary, 160)+"  (создаётся)"), append(keys, ref)
 		}
@@ -299,10 +303,11 @@ func issueOptions() (options, keys []string) {
 		return cache.columnOf(issues[i].StatusID) < cache.columnOf(issues[j].StatusID)
 	})
 	for _, is := range issues {
-		if !hidden(is) {
-			options = append(options, fmt.Sprintf("%d  %s  [%s]  %s", is.ID, is.Key, is.Status, clip(is.Summary, 160)))
-			keys = append(keys, is.Key)
+		if hidden(is) || !includeEpics && cache.isEpic(is) {
+			continue
 		}
+		options = append(options, fmt.Sprintf("%d  %s  [%s]  %s", is.ID, is.Key, is.Status, clip(is.Summary, 160)))
+		keys = append(keys, is.Key)
 	}
 	return options, keys
 }
@@ -437,7 +442,7 @@ func createCmd() *cobra.Command {
 			}
 			move := &Op{Kind: "move", Target: progressColumn, Estimate: n.Estimate, FixVersion: n.FixVersion}
 			if doSwitch {
-				if err := requireMoveFields(move, n.Summary, n.Project, false, false,
+				if err := requireMoveFields(move, n.Summary, n.Project, false, createFixVersionState(&n),
 					moveRequired{estimate: true, fixVersion: true}, !noAsk && interactive()); err != nil {
 					return err
 				}
@@ -492,7 +497,7 @@ func moveCmd() *cobra.Command {
 				if !interactive() {
 					return errors.New("--many требует терминала для выбора задач")
 				}
-				options, refs := issueOptions()
+				options, refs := issueOptions(false)
 				selected, err := chooseMany("Какие задачи перенести? Пробел — отметить · Enter — готово", options)
 				if err != nil {
 					return err
@@ -501,7 +506,7 @@ func moveCmd() *cobra.Command {
 					keys = append(keys, refs[i])
 				}
 			} else {
-				key, err := issueArg(args, "Какую задачу перенести?")
+				key, err := issueArgFiltered(args, "Какую задачу перенести?", false)
 				if err != nil {
 					return err
 				}
@@ -578,6 +583,58 @@ func progressFlags(cmd *cobra.Command, estimate, version *string) {
 // needs Original estimate and Fix Version, Assigned only Fix Version.
 type moveRequired struct{ estimate, fixVersion bool }
 
+const backlogVersion = "Backlog"
+
+type fixVersionState int
+
+const (
+	fixVersionOK fixVersionState = iota
+	fixVersionMissing
+	fixVersionBacklog
+)
+
+func isBacklogVersion(v string) bool {
+	return strings.EqualFold(strings.TrimSpace(v), backlogVersion)
+}
+
+func validFixVersion(v string) bool {
+	return v != "" && !isBacklogVersion(v)
+}
+
+func issueFixVersionState(vs []Version) fixVersionState {
+	if len(vs) == 0 {
+		return fixVersionMissing
+	}
+	for _, v := range vs {
+		if isBacklogVersion(v.Name) {
+			return fixVersionBacklog
+		}
+	}
+	return fixVersionOK
+}
+
+// createFixVersionState: an issue outside an epic gets its fix version from
+// NewIssue.FixVersion (or the nearest one), an issue in an epic does not.
+func createFixVersionState(n *NewIssue) fixVersionState {
+	if n.Epic != "" || n.FixVersion == "" {
+		return fixVersionMissing
+	}
+	if isBacklogVersion(n.FixVersion) {
+		return fixVersionBacklog
+	}
+	return fixVersionOK
+}
+
+func nonBacklogVersions(vs []Version) []Version {
+	out := make([]Version, 0, len(vs))
+	for _, v := range vs {
+		if !isBacklogVersion(v.Name) {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
 func (r *moveRequired) add(o moveRequired) {
 	r.estimate = r.estimate || o.estimate
 	r.fixVersion = r.fixVersion || o.fixVersion
@@ -607,7 +664,7 @@ func requiredForTarget(cache *Cache, target string) moveRequired {
 	return req
 }
 
-func requireMoveFields(op *Op, label, project string, hasEstimate, hasVersion bool, req moveRequired, prompt bool) error {
+func requireMoveFields(op *Op, label, project string, hasEstimate bool, version fixVersionState, req moveRequired, prompt bool) error {
 	op.Estimate = strings.TrimSpace(op.Estimate)
 	op.FixVersion = strings.TrimSpace(op.FixVersion)
 	if req.estimate {
@@ -626,7 +683,8 @@ func requireMoveFields(op *Op, label, project string, hasEstimate, hasVersion bo
 		}
 	}
 	if req.fixVersion {
-		if !hasVersion && op.FixVersion == "" && prompt {
+		need := version != fixVersionOK
+		if need && !validFixVersion(op.FixVersion) && prompt {
 			c, err := newClient()
 			if err != nil {
 				return err
@@ -635,20 +693,32 @@ func requireMoveFields(op *Op, label, project string, hasEstimate, hasVersion bo
 			if err != nil {
 				return err
 			}
+			vs = nonBacklogVersions(vs)
 			if len(vs) == 0 {
 				return fmt.Errorf("в проекте %s нет открытых версий, укажите --fix-version", project)
 			}
-			op.FixVersion, err = chooseVersion(label+" — Fix Version (обязательно)", vs)
+			header := label + " — Fix Version (обязательно)"
+			if version == fixVersionBacklog || isBacklogVersion(op.FixVersion) {
+				header = label + " — заменить Fix Version Backlog (обязательно)"
+			}
+			op.FixVersion, err = chooseVersion(header, vs)
 			if err != nil {
 				return err
 			}
 		}
-		if !hasVersion && op.FixVersion == "" {
+		if need && !validFixVersion(op.FixVersion) {
 			column := assignedColumn
 			if req.estimate {
 				column = progressColumn
 			}
-			return fmt.Errorf("для %s укажите Fix Version (--fix-version)", column)
+			switch {
+			case isBacklogVersion(op.FixVersion):
+				return fmt.Errorf("для %s Fix Version не может быть Backlog — укажите другую (--fix-version)", column)
+			case version == fixVersionBacklog:
+				return fmt.Errorf("для %s замените Fix Version Backlog на другую (--fix-version)", column)
+			default:
+				return fmt.Errorf("для %s укажите Fix Version (--fix-version)", column)
+			}
 		}
 	}
 	return nil
@@ -665,7 +735,7 @@ func prepareMove(cache *Cache, op *Op) error {
 				}
 				n := pending.Issue
 				return requireMoveFields(op, issueLabel(cache, op.Key), n.Project,
-					n.Estimate != "", n.Epic == "" && n.FixVersion != "", req, interactive())
+					n.Estimate != "", createFixVersionState(n), req, interactive())
 			}
 		}
 	}
@@ -711,7 +781,7 @@ func prepareMove(cache *Cache, op *Op) error {
 	}
 	project, _, _ := strings.Cut(key, "-")
 	return requireMoveFields(op, issueLabel(cache, key), project,
-		is.Fields.TimeOriginalEstimate != nil, len(is.Fields.FixVersions) > 0, req, interactive())
+		is.Fields.TimeOriginalEstimate != nil, issueFixVersionState(is.Fields.FixVersions), req, interactive())
 }
 
 // moveComment reads the -c text ('-' = stdin); a move into a closing column
@@ -1161,13 +1231,18 @@ func completions(items []Item) []string {
 	return out
 }
 
-func completeIssues(_ *cobra.Command, args []string, _ string) ([]string, cobra.ShellCompDirective) {
+func completeIssues(cmd *cobra.Command, args []string, s string) ([]string, cobra.ShellCompDirective) {
+	return completeIssuesFiltered(cmd, args, s, true)
+}
+
+func completeIssuesFiltered(_ *cobra.Command, args []string, _ string, includeEpics bool) ([]string, cobra.ShellCompDirective) {
 	if len(args) > 0 {
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
+	cache := loadCache()
 	var open []Item
-	for _, is := range loadCache().Issues {
-		if !hidden(is) {
+	for _, is := range cache.Issues {
+		if !hidden(is) && (includeEpics || !cache.isEpic(is)) {
 			open = append(open, is)
 		}
 	}
@@ -1189,7 +1264,7 @@ func completeVersions(*cobra.Command, []string, string) ([]string, cobra.ShellCo
 func completeMove(cmd *cobra.Command, args []string, s string) ([]string, cobra.ShellCompDirective) {
 	many, _ := cmd.Flags().GetBool("many")
 	if !many && len(args) != 1 {
-		return completeIssues(cmd, args, s)
+		return completeIssuesFiltered(cmd, args, s, false)
 	}
 	var out []string
 	for i, col := range loadCache().Columns {

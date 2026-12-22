@@ -320,8 +320,12 @@ func (c *Cache) byID(id int) *Item {
 	return nil
 }
 
+func isEpicType(t string) bool {
+	return strings.EqualFold(t, "Epic") || strings.EqualFold(t, "Эпик")
+}
+
 func (c *Cache) isEpic(is Item) bool {
-	if strings.EqualFold(is.Type, "Epic") || strings.EqualFold(is.Type, "Эпик") {
+	if isEpicType(is.Type) {
 		return true
 	}
 	for _, e := range c.Epics {

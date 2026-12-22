@@ -461,15 +461,26 @@ func (c *Client) move(op *Op, key string, cache *Cache) (string, error) {
 				}
 				fields["timetracking"] = map[string]string{"originalEstimate": op.Estimate}
 			}
-			if req.fixVersion && len(is.Fields.FixVersions) == 0 {
-				if strings.TrimSpace(op.FixVersion) == "" {
-					column := assignedColumn
-					if req.estimate {
-						column = progressColumn
+			if req.fixVersion {
+				state := issueFixVersionState(is.Fields.FixVersions)
+				if state != fixVersionOK {
+					v := strings.TrimSpace(op.FixVersion)
+					if !validFixVersion(v) {
+						column := assignedColumn
+						if req.estimate {
+							column = progressColumn
+						}
+						switch {
+						case isBacklogVersion(v):
+							return fmt.Errorf("%s: для %s Fix Version не может быть Backlog — укажите другую (--fix-version)", key, column)
+						case state == fixVersionBacklog:
+							return fmt.Errorf("%s: для %s замените Fix Version Backlog на другую (--fix-version)", key, column)
+						default:
+							return fmt.Errorf("%s: для %s укажите Fix Version (--fix-version)", key, column)
+						}
 					}
-					return fmt.Errorf("%s: для %s укажите Fix Version (--fix-version)", key, column)
+					fields["fixVersions"] = []map[string]string{{"name": v}}
 				}
-				fields["fixVersions"] = []map[string]string{{"name": op.FixVersion}}
 			}
 			if len(fields) > 0 {
 				if err := c.do("PUT", issuePath(key), map[string]any{"fields": fields}, nil); err != nil {
