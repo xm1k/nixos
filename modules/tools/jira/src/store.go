@@ -238,6 +238,7 @@ func setLastEpic(key string) { _ = os.WriteFile(statePath("last_epic"), []byte(k
 type Item struct {
 	ID                                             int
 	Key, Summary, Status, StatusID, Category, Type string
+	Estimate                                       int // Original estimate, seconds
 }
 
 type Cache struct {

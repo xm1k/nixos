@@ -169,14 +169,15 @@ func seconds(s string) string {
 	return ""
 }
 
-// formatDuration renders seconds like Jira: "1d 2h 30m" with 8h days.
+// formatDuration renders seconds like Jira: "1w 2d 3h 30m" with 8h days and
+// 5-day weeks.
 func formatDuration(sec int) string {
 	m := sec / 60
 	var parts []string
 	for _, u := range []struct {
 		n    int
 		unit string
-	}{{m / 480, "d"}, {m / 60 % 8, "h"}, {m % 60, "m"}} {
+	}{{m / 2400, "w"}, {m / 480 % 5, "d"}, {m / 60 % 8, "h"}, {m % 60, "m"}} {
 		if u.n > 0 {
 			parts = append(parts, strconv.Itoa(u.n)+u.unit)
 		}

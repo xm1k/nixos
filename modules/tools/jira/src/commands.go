@@ -85,7 +85,11 @@ func printList(all bool, kind string) error {
 		switch op.Kind {
 		case "create":
 			if keep(strings.EqualFold(op.Issue.Type, "Epic")) {
-				fmt.Printf("%s %s  %s\n", bold("@"+strconv.Itoa(op.ID)), yellow("⏳ создаётся"), op.Issue.Summary)
+				line := op.Issue.Summary
+				if op.Issue.Estimate != "" {
+					line += "  " + blue(op.Issue.Estimate)
+				}
+				fmt.Printf("%s %s  %s\n", bold("@"+strconv.Itoa(op.ID)), yellow("⏳ создаётся"), line)
 			}
 		case "move":
 			moving[op.Key] = op.Target
@@ -115,15 +119,36 @@ func printList(all bool, kind string) error {
 		if is.ID <= 0 {
 			head, colored = is.Key, dim(is.Key)
 		}
+		if is.Estimate > 0 {
+			est := formatDuration(is.Estimate)
+			head += "  " + est
+			colored += "  " + blue(est)
+		}
 		if isMoving {
 			head += " → " + to + " ⏳"
 			colored += " " + yellow("→ "+to+" ⏳")
 			delete(moving, is.Key)
 		}
 		c := cache.columnOf(is.StatusID)
-		byCol[c] = append(byCol[c], boardCell{head, colored, is.Summary, is.Category})
+		byCol[c] = append(byCol[c], boardCell{head, colored, is.Summary, is.Category, is.Estimate})
 	}
 	printBoard(cache, byCol)
+	total, noEstimate := 0, 0
+	for _, cells := range byCol {
+		for _, cell := range cells {
+			total += cell.estimate
+			if cell.estimate == 0 {
+				noEstimate++
+			}
+		}
+	}
+	if total > 0 {
+		fmt.Printf("%s %s", dim("оценка:"), bold(formatDuration(total)))
+		if noEstimate > 0 {
+			fmt.Printf(" %s", dim(fmt.Sprintf("· без оценки: %d", noEstimate)))
+		}
+		fmt.Println()
+	}
 	for key, to := range moving { // issues not in the cache (yet)
 		if kind == "" {
 			fmt.Printf("%s  %s\n", dim(key), yellow("→ "+to+" ⏳"))
@@ -412,7 +437,8 @@ func createCmd() *cobra.Command {
 			}
 			move := &Op{Kind: "move", Target: progressColumn, Estimate: n.Estimate, FixVersion: n.FixVersion}
 			if doSwitch {
-				if err := requireProgressFields(move, n.Summary, n.Project, false, false, !noAsk && interactive()); err != nil {
+				if err := requireMoveFields(move, n.Summary, n.Project, false, false,
+					moveRequired{estimate: true, fixVersion: true}, !noAsk && interactive()); err != nil {
 					return err
 				}
 				n.Estimate, n.FixVersion = move.Estimate, move.FixVersion
@@ -544,63 +570,102 @@ func moveCmd() *cobra.Command {
 
 func progressFlags(cmd *cobra.Command, estimate, version *string) {
 	cmd.Flags().StringVarP(estimate, "estimate", "E", "", "заполнить отсутствующую Original estimate при переходе в In Progress")
-	cmd.Flags().StringVarP(version, "fix-version", "V", "", "заполнить отсутствующую Fix Version при переходе в In Progress")
+	cmd.Flags().StringVarP(version, "fix-version", "V", "", "заполнить отсутствующую Fix Version при переходе в In Progress или Assigned")
 	_ = cmd.RegisterFlagCompletionFunc("fix-version", completeVersions)
 }
 
-func requireProgressFields(op *Op, label, project string, hasEstimate, hasVersion, prompt bool) error {
+// moveRequired lists the fields a move into a column requires: In Progress
+// needs Original estimate and Fix Version, Assigned only Fix Version.
+type moveRequired struct{ estimate, fixVersion bool }
+
+func (r *moveRequired) add(o moveRequired) {
+	r.estimate = r.estimate || o.estimate
+	r.fixVersion = r.fixVersion || o.fixVersion
+}
+
+func requiredForStatus(cache *Cache, status Status) moveRequired {
+	if progressStatus(cache, status) {
+		return moveRequired{estimate: true, fixVersion: true}
+	}
+	if assignedStatus(cache, status) {
+		return moveRequired{fixVersion: true}
+	}
+	return moveRequired{}
+}
+
+// requiredForTarget recognizes columns and statuses named directly in target,
+// before the issue transitions are read.
+func requiredForTarget(cache *Cache, target string) moveRequired {
+	var req moveRequired
+	col := cache.columnIndex(target)
+	if pc := cache.columnIndex(progressColumn); strings.EqualFold(target, progressColumn) || col >= 0 && col == pc {
+		req.add(moveRequired{estimate: true, fixVersion: true})
+	}
+	if ac := cache.columnIndex(assignedColumn); strings.EqualFold(target, assignedColumn) || col >= 0 && col == ac {
+		req.add(moveRequired{fixVersion: true})
+	}
+	return req
+}
+
+func requireMoveFields(op *Op, label, project string, hasEstimate, hasVersion bool, req moveRequired, prompt bool) error {
 	op.Estimate = strings.TrimSpace(op.Estimate)
 	op.FixVersion = strings.TrimSpace(op.FixVersion)
-	if !hasEstimate && op.Estimate == "" && prompt {
-		var err error
-		op.Estimate, err = ask(label+" — Original estimate (обязательно)", "30m, 2h, 1d 4h")
-		if err != nil {
+	if req.estimate {
+		if !hasEstimate && op.Estimate == "" && prompt {
+			var err error
+			op.Estimate, err = ask(label+" — Original estimate (обязательно)", "30m, 2h, 1d 4h")
+			if err != nil {
+				return err
+			}
+		}
+		if !hasEstimate && op.Estimate == "" {
+			return errors.New("для In Progress укажите Original estimate (--estimate)")
+		}
+		if err := validEstimate(op.Estimate); err != nil {
 			return err
 		}
 	}
-	if !hasEstimate && op.Estimate == "" {
-		return errors.New("для In Progress укажите Original estimate (--estimate)")
-	}
-	if err := validEstimate(op.Estimate); err != nil {
-		return err
-	}
-	if !hasVersion && op.FixVersion == "" && prompt {
-		c, err := newClient()
-		if err != nil {
-			return err
+	if req.fixVersion {
+		if !hasVersion && op.FixVersion == "" && prompt {
+			c, err := newClient()
+			if err != nil {
+				return err
+			}
+			vs, err := c.versions(project)
+			if err != nil {
+				return err
+			}
+			if len(vs) == 0 {
+				return fmt.Errorf("в проекте %s нет открытых версий, укажите --fix-version", project)
+			}
+			op.FixVersion, err = chooseVersion(label+" — Fix Version (обязательно)", vs)
+			if err != nil {
+				return err
+			}
 		}
-		vs, err := c.versions(project)
-		if err != nil {
-			return err
+		if !hasVersion && op.FixVersion == "" {
+			column := assignedColumn
+			if req.estimate {
+				column = progressColumn
+			}
+			return fmt.Errorf("для %s укажите Fix Version (--fix-version)", column)
 		}
-		if len(vs) == 0 {
-			return fmt.Errorf("в проекте %s нет открытых версий, укажите --fix-version", project)
-		}
-		op.FixVersion, err = chooseVersion(label+" — Fix Version (обязательно)", vs)
-		if err != nil {
-			return err
-		}
-	}
-	if !hasVersion && op.FixVersion == "" {
-		return errors.New("для In Progress укажите Fix Version (--fix-version)")
 	}
 	return nil
 }
 
 func prepareMove(cache *Cache, op *Op) error {
+	req := requiredForTarget(cache, op.Target)
 	targetColumn := cache.columnIndex(op.Target)
-	progressColumnIndex := cache.columnIndex(progressColumn)
-	toProgress := strings.EqualFold(op.Target, progressColumn) ||
-		targetColumn >= 0 && targetColumn == progressColumnIndex
 	if strings.HasPrefix(op.Key, "@") {
 		for _, pending := range loadQueue().Pending {
 			if pending.Kind == "create" && op.Key == "@"+strconv.Itoa(pending.ID) {
-				if !toProgress {
+				if !req.estimate && !req.fixVersion {
 					return nil
 				}
 				n := pending.Issue
-				return requireProgressFields(op, issueLabel(cache, op.Key), n.Project,
-					n.Estimate != "", n.Epic == "" && n.FixVersion != "", interactive())
+				return requireMoveFields(op, issueLabel(cache, op.Key), n.Project,
+					n.Estimate != "", n.Epic == "" && n.FixVersion != "", req, interactive())
 			}
 		}
 	}
@@ -617,26 +682,36 @@ func prepareMove(cache *Cache, op *Op) error {
 		return err
 	}
 	if t := findTransition(ts, op.Target); t != nil {
-		toProgress = progressStatus(cache, t.To)
+		req = requiredForStatus(cache, t.To)
 	} else if targetColumn >= 0 {
 		is, err := c.issue(key, "status")
 		if err != nil {
 			return err
 		}
 		cur := cache.columnOf(is.status().ID)
-		step := nextStep(ts, cache, cur, targetColumn)
-		toProgress = cur != targetColumn && (toProgress || step != nil && progressStatus(cache, step.To))
+		if cur == targetColumn {
+			req = moveRequired{}
+		} else if step := nextStep(ts, cache, cur, targetColumn); step != nil {
+			req.add(requiredForStatus(cache, step.To))
+		}
 	}
-	if !toProgress {
+	if !req.estimate && !req.fixVersion {
 		return nil
 	}
-	is, err := c.issue(key, "timeoriginalestimate", "fixVersions")
+	var issueFields []string
+	if req.estimate {
+		issueFields = append(issueFields, "timeoriginalestimate")
+	}
+	if req.fixVersion {
+		issueFields = append(issueFields, "fixVersions")
+	}
+	is, err := c.issue(key, issueFields...)
 	if err != nil {
 		return err
 	}
 	project, _, _ := strings.Cut(key, "-")
-	return requireProgressFields(op, issueLabel(cache, key), project,
-		is.Fields.TimeOriginalEstimate != nil, len(is.Fields.FixVersions) > 0, interactive())
+	return requireMoveFields(op, issueLabel(cache, key), project,
+		is.Fields.TimeOriginalEstimate != nil, len(is.Fields.FixVersions) > 0, req, interactive())
 }
 
 // moveComment reads the -c text ('-' = stdin); a move into a closing column
@@ -661,6 +736,7 @@ func moveComment(cache *Cache, key, target, comment string) (string, error) {
 // Board columns used by switch and done.
 const (
 	pendingColumn  = "Pending"
+	assignedColumn = "Assigned"
 	progressColumn = "In Progress"
 	doneColumn     = "Done"
 )
@@ -1122,7 +1198,10 @@ func completeMove(cmd *cobra.Command, args []string, s string) ([]string, cobra.
 	return out, cobra.ShellCompDirectiveNoFileComp
 }
 
-type boardCell struct{ plain, colored, summary, category string }
+type boardCell struct {
+	plain, colored, summary, category string
+	estimate                          int
+}
 
 // termWidth: $COLUMNS, else the real terminal size, else 100.
 func termWidth() int {
@@ -1164,11 +1243,26 @@ func printBoard(cache *Cache, byCol map[int][]boardCell) {
 		}
 		return fmt.Sprintf("%s (%d)", name, len(byCol[i]))
 	}
+	colEstimate := func(i int) (total int) {
+		for _, c := range byCol[i] {
+			total += c.estimate
+		}
+		return total
+	}
+	hasEstimates := false
+	for _, i := range idx {
+		if colEstimate(i) > 0 {
+			hasEstimates = true
+		}
+	}
 	const gap, maxW, minW = 3, 40, 14
 	widths := make([]int, len(idx))
 	total := gap * (len(idx) - 1)
 	for k, i := range idx {
 		wd := len([]rune(title(i)))
+		if est := colEstimate(i); est > 0 {
+			wd = max(wd, len([]rune(formatDuration(est))))
+		}
 		for _, c := range byCol[i] {
 			wd = max(wd, len([]rune(c.plain)), len([]rune(clip(c.summary, maxW))))
 		}
@@ -1206,6 +1300,16 @@ func printBoard(cache *Cache, byCol map[int][]boardCell) {
 		t := clip(title(i), widths[k])
 		return t, bold(statusPaint(t, byCol[i][0].category))
 	})
+	if hasEstimates {
+		line(func(k, i int) (string, string) {
+			est := colEstimate(i)
+			if est == 0 {
+				return "", ""
+			}
+			t := clip(formatDuration(est), widths[k])
+			return t, blue(t)
+		})
+	}
 	line(func(k, _ int) (string, string) {
 		r := strings.Repeat("─", widths[k])
 		return r, dim(r)

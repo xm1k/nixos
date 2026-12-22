@@ -418,10 +418,18 @@ func (c *Client) create(n NewIssue) (key string, warns []string, err error) {
 	return r.Key, warns, nil
 }
 
-func progressStatus(cache *Cache, status Status) bool {
+func statusInColumn(cache *Cache, status Status, column string) bool {
 	col := cache.columnOf(status.ID)
-	return strings.EqualFold(status.Name, progressColumn) ||
-		col >= 0 && strings.EqualFold(cache.Columns[col].Name, progressColumn)
+	return strings.EqualFold(status.Name, column) ||
+		col >= 0 && strings.EqualFold(cache.Columns[col].Name, column)
+}
+
+func progressStatus(cache *Cache, status Status) bool {
+	return statusInColumn(cache, status, progressColumn)
+}
+
+func assignedStatus(cache *Cache, status Status) bool {
+	return statusInColumn(cache, status, assignedColumn)
 }
 
 // move transitions an issue to target: a transition, status or board column
@@ -430,13 +438,21 @@ func progressStatus(cache *Cache, status Status) bool {
 func (c *Client) move(op *Op, key string, cache *Cache) (string, error) {
 	target := op.Target
 	transition := func(t *Transition) error {
-		if progressStatus(cache, t.To) {
-			is, err := c.issue(key, "timeoriginalestimate", "fixVersions")
+		req := requiredForStatus(cache, t.To)
+		if req.estimate || req.fixVersion {
+			var issueFields []string
+			if req.estimate {
+				issueFields = append(issueFields, "timeoriginalestimate")
+			}
+			if req.fixVersion {
+				issueFields = append(issueFields, "fixVersions")
+			}
+			is, err := c.issue(key, issueFields...)
 			if err != nil {
 				return err
 			}
 			fields := map[string]any{}
-			if is.Fields.TimeOriginalEstimate == nil {
+			if req.estimate && is.Fields.TimeOriginalEstimate == nil {
 				if op.Estimate == "" {
 					return fmt.Errorf("%s: для In Progress укажите Original estimate (--estimate)", key)
 				}
@@ -445,9 +461,13 @@ func (c *Client) move(op *Op, key string, cache *Cache) (string, error) {
 				}
 				fields["timetracking"] = map[string]string{"originalEstimate": op.Estimate}
 			}
-			if len(is.Fields.FixVersions) == 0 {
+			if req.fixVersion && len(is.Fields.FixVersions) == 0 {
 				if strings.TrimSpace(op.FixVersion) == "" {
-					return fmt.Errorf("%s: для In Progress укажите Fix Version (--fix-version)", key)
+					column := assignedColumn
+					if req.estimate {
+						column = progressColumn
+					}
+					return fmt.Errorf("%s: для %s укажите Fix Version (--fix-version)", key, column)
 				}
 				fields["fixVersions"] = []map[string]string{{"name": op.FixVersion}}
 			}

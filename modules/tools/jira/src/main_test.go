@@ -52,14 +52,15 @@ func TestChooseMany(t *testing.T) {
 	}
 }
 
-func testCache() *Cache {
-	col := func(name string, ids ...string) Column {
-		c := Column{Name: name}
-		for _, id := range ids {
-			c.Statuses = append(c.Statuses, struct{ ID string }{id})
-		}
-		return c
+func col(name string, ids ...string) Column {
+	c := Column{Name: name}
+	for _, id := range ids {
+		c.Statuses = append(c.Statuses, struct{ ID string }{id})
 	}
+	return c
+}
+
+func testCache() *Cache {
 	return &Cache{
 		Columns:          []Column{col("To Do", "1"), col("In Progress", "3"), col("Review", "4"), col("Done", "5", "6")},
 		Statuses:         map[string]string{"1": "Open", "3": "In Progress", "4": "In Review", "5": "Closed", "6": "Verified"},
@@ -140,6 +141,114 @@ func TestQueue(t *testing.T) {
 	}
 }
 
+func TestFormatDuration(t *testing.T) {
+	for sec, want := range map[int]string{
+		0:                        "0m",
+		30 * 60:                  "30m",
+		9000:                     "2h 30m",
+		8 * 3600:                 "1d",
+		144000:                   "1w",
+		201600:                   "1w 2d",
+		230400:                   "1w 3d",
+		40*3600 + 2*3600 + 30*60: "1w 2h 30m",
+	} {
+		if got := formatDuration(sec); got != want {
+			t.Errorf("formatDuration(%d) = %q, want %q", sec, got, want)
+		}
+	}
+}
+
+func TestToItemsEstimate(t *testing.T) {
+	est := 7200
+	var is Issue
+	is.Key = "RE-1"
+	is.Fields.Summary = "s"
+	is.Fields.TimeOriginalEstimate = &est
+	items := toItems([]Issue{is, {Key: "RE-2"}})
+	if len(items) != 2 || items[0].Estimate != 7200 || items[1].Estimate != 0 {
+		t.Errorf("toItems estimates = %+v", items)
+	}
+}
+
+func TestSyncFetchesEstimate(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	var bodies []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == "GET" && r.URL.Path == "/rest/api/2/status":
+			io.WriteString(w, `[]`)
+		case r.Method == "POST" && r.URL.Path == "/rest/api/2/search":
+			body, _ := io.ReadAll(r.Body)
+			bodies = append(bodies, string(body))
+			if strings.Contains(string(body), "issuetype = Epic") {
+				io.WriteString(w, `{"issues":[],"total":0}`)
+				return
+			}
+			io.WriteString(w, `{"issues":[{"key":"RE-1","fields":{"summary":"s","status":{"id":"1","name":"Open","statusCategory":{"key":"new"}},"issuetype":{"name":"Task"},"timeoriginalestimate":7200}}],"total":1}`)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	c := &Client{Config: &Config{URL: server.URL}, hc: *server.Client()}
+	if err := doSync(c); err != nil {
+		t.Fatal(err)
+	}
+	if len(bodies) == 0 || !strings.Contains(bodies[0], "timeoriginalestimate") {
+		t.Errorf("search requests = %v, want timeoriginalestimate field", bodies)
+	}
+	if items := loadCache().Issues; len(items) != 1 || items[0].Estimate != 7200 {
+		t.Errorf("cached issues = %+v", items)
+	}
+}
+
+func captureStdout(t *testing.T, f func() error) string {
+	t.Helper()
+	old := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = w
+	defer func() { os.Stdout = old }()
+	err = f()
+	w.Close()
+	os.Stdout = old
+	out, errRead := io.ReadAll(r)
+	r.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if errRead != nil {
+		t.Fatal(errRead)
+	}
+	return string(out)
+}
+
+func TestListShowsEstimates(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("COLUMNS", "200")
+	c := testCache()
+	c.Updated = time.Now()
+	c.Issues = []Item{
+		{Key: "RE-1", Summary: "First", Status: "Open", StatusID: "1", Category: "new", Type: "Task", Estimate: 7200},
+		{Key: "RE-2", Summary: "Second", Status: "Open", StatusID: "1", Category: "new", Type: "Task"},
+		{Key: "RE-3", Summary: "Third", Status: "In Progress", StatusID: "3", Category: "indeterminate", Type: "Task", Estimate: 144000},
+	}
+	if err := saveCache(c); err != nil {
+		t.Fatal(err)
+	}
+	out := captureStdout(t, func() error { return printList(false, "") })
+	for _, want := range []string{"RE-1  2h", "RE-3  1w", "To Do (2)", "In Progress (1)", "\n2h", "без оценки: 1", "оценка: 1w 2h"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("list output missing %q:\n%s", want, out)
+		}
+	}
+}
+
 func TestReportPeriod(t *testing.T) {
 	now := time.Date(2026, 11, 12, 15, 0, 0, 0, time.Local) // Thursday
 	since, until, _ := reportPeriod(now, 7, false, true)
@@ -176,6 +285,109 @@ func TestSwitch(t *testing.T) {
 	_ = switchTo(&Op{Kind: "move", Key: "@7", Target: progressColumn}, false)
 	if m, want := moves(), []string{"RE-1>Pending", "@7>In Progress"}; !slices.Equal(m, want) {
 		t.Errorf("moves = %v, want %v", m, want)
+	}
+}
+
+func TestMoveAssignedFields(t *testing.T) {
+	cache := testCache()
+	cache.Columns = append(cache.Columns, col("Assigned", "2"))
+	cache.Statuses["2"] = "assigned"
+	for _, tc := range []struct {
+		name, fields, version, wantUpdate string
+		wantError                         bool
+	}{
+		{"missing version", `"timeoriginalestimate":3600`, "", "", true},
+		{"fill version", ``, "v2", `{"fields":{"fixVersions":[{"name":"v2"}]}}`, false},
+		{"existing version", `"fixVersions":[{"name":"v1"}]`, "", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var requests []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				requests = append(requests, r.Method+" "+r.URL.Path)
+				switch {
+				case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/transitions"):
+					io.WriteString(w, `{"transitions":[{"id":"21","name":"Assign","to":{"id":"2","name":"assigned"}}]}`)
+				case r.Method == "GET":
+					io.WriteString(w, `{"fields":{`+tc.fields+`}}`)
+				case r.Method == "PUT":
+					body, err := io.ReadAll(r.Body)
+					if err != nil || string(body) != tc.wantUpdate {
+						t.Errorf("update body = %s, error = %v; want %s", body, err, tc.wantUpdate)
+					}
+				}
+			}))
+			defer server.Close()
+			c := &Client{Config: &Config{URL: server.URL}, hc: *server.Client()}
+			op := &Op{Target: "21", FixVersion: tc.version}
+			_, err := c.move(op, "RE-1", cache)
+			if (err != nil) != tc.wantError {
+				t.Fatalf("move error = %v, want error %v", err, tc.wantError)
+			}
+			path := issuePath("RE-1")
+			want := []string{"GET " + path + "/transitions", "GET " + path}
+			if tc.wantUpdate != "" {
+				want = append(want, "PUT "+path)
+			}
+			if !tc.wantError {
+				want = append(want, "POST "+path+"/transitions")
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if !slices.Equal(requests, want) {
+				t.Errorf("requests = %v, want %v", requests, want)
+			}
+		})
+	}
+}
+
+func TestPrepareMoveAssigned(t *testing.T) {
+	cache := testCache()
+	cache.Columns = append(cache.Columns, col("Assigned", "2"))
+	cache.Statuses["2"] = "assigned"
+	cache.Issues = []Item{{Key: "RE-1", Summary: "s", StatusID: "1", Status: "Open", Category: "new", Type: "Task"}}
+	for _, tc := range []struct {
+		name, target, toID, toName, fields, estimate, version, wantErr string
+	}{
+		{"assigned missing version", "assigned", "2", "assigned", ``, "", "", "для Assigned укажите Fix Version"},
+		{"assigned fills version", "assigned", "2", "assigned", ``, "", "v2", ""},
+		{"assigned existing version", "assigned", "2", "assigned", `"fixVersions":[{"name":"v1"}]`, "", "", ""},
+		{"assigned by transition name", "Go", "2", "Reopened", ``, "", "", "для Assigned укажите Fix Version"},
+		{"progress missing estimate", "In Progress", "3", "In Progress", `"fixVersions":[{"name":"v1"}]`, "", "", "для In Progress укажите Original estimate"},
+		{"progress filled", "In Progress", "3", "In Progress", ``, "2h", "v2", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/transitions"):
+					io.WriteString(w, `{"transitions":[{"id":"9","name":"Go","to":{"id":"`+tc.toID+`","name":"`+tc.toName+`"}}]}`)
+				case r.Method == "GET":
+					io.WriteString(w, `{"fields":{`+tc.fields+`}}`)
+				default:
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			dir := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "jira-cli")
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(`{"url":"`+server.URL+`","token":"t"}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			op := &Op{Kind: "move", Key: "RE-1", Target: tc.target, Estimate: tc.estimate, FixVersion: tc.version}
+			err := prepareMove(cache, op)
+			if tc.wantErr == "" && err != nil {
+				t.Fatalf("prepareMove error = %v", err)
+			}
+			if tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Fatalf("prepareMove error = %v, want %q", err, tc.wantErr)
+			}
+		})
 	}
 }
 

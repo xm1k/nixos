@@ -248,7 +248,7 @@ func execute(c *Client, op *Op) (d Done, err error) {
 // (just changed) are re-read directly.
 func doSync(c *Client, fresh ...string) error {
 	const mine = "assignee = currentUser() AND "
-	fields := []string{"summary", "status", "issuetype"}
+	fields := []string{"summary", "status", "issuetype", "timeoriginalestimate"}
 	scope := mine + "(statusCategory != Done OR updated >= -14d)"
 	cache := &Cache{Updated: time.Now(), Statuses: map[string]string{}, StatusCategories: map[string]string{}}
 	var issues []Issue
@@ -294,7 +294,7 @@ func patchIssues(c *Client, cache *Cache, keys []string) {
 			continue
 		}
 		seen[key] = true
-		is, err := c.issue(key, "summary", "status", "issuetype")
+		is, err := c.issue(key, "summary", "status", "issuetype", "timeoriginalestimate")
 		if err != nil {
 			log.Printf("%s: %v", key, err)
 			continue
@@ -320,8 +320,12 @@ func toItems(issues []Issue) []Item {
 	out := make([]Item, len(issues))
 	for i, is := range issues {
 		st := is.status()
+		est := 0
+		if is.Fields.TimeOriginalEstimate != nil {
+			est = *is.Fields.TimeOriginalEstimate
+		}
 		out[i] = Item{Key: is.Key, Summary: is.Fields.Summary, Status: st.Name, StatusID: st.ID,
-			Category: st.StatusCategory.Key, Type: is.Fields.IssueType.String()}
+			Category: st.StatusCategory.Key, Type: is.Fields.IssueType.String(), Estimate: est}
 	}
 	return out
 }
