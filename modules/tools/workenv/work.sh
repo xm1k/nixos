@@ -80,7 +80,15 @@ case "$container" in
 esac
 
 # terraform: в выбранной директории лежат обе репы
-tf_code=dovp-monorepo/rei/terraform
+# split (terraform_2): openstack-модуль переехал из монорепы в rei_openstack/terraform,
+# tools (генератор) лежат в rei_openstack/tools
+if [ "$tf_layout" = split ]; then
+  tf_code=rei_openstack/terraform
+  tf_tools=rei_openstack/tools
+else
+  tf_code=dovp-monorepo/rei/terraform
+  tf_tools=dovp-monorepo/rei/terraform/tools
+fi
 tf_cfgs=rei_openstack/terraform
 tf_gen=rei_openstack/tools/tf_vars_generator/generate.py
 # terraform_2: окружения = каталоги rei_openstack/terraform/<env>/ с env.yaml
@@ -258,13 +266,13 @@ unset -f galaxy_install
 echo "=== work: окружение готово ==="
 EOF
   else
-    printf 'WORK_TF_CODE=%q\nWORK_CFG=%q\nWORK_TF_LAYOUT=%q\nWORK_TF_GEN=%q\n' \
-      "$mnt/$tf_code" "${cfg:+$mnt/$tf_cfgs/$cfg}" "$tf_layout" "$mnt/$tf_gen"
+    printf 'WORK_TF_CODE=%q\nWORK_CFG=%q\nWORK_TF_LAYOUT=%q\nWORK_TF_GEN=%q\nWORK_TF_TOOLS=%q\n' \
+      "$mnt/$tf_code" "${cfg:+$mnt/$tf_cfgs/$cfg}" "$tf_layout" "$mnt/$tf_gen" "$mnt/$tf_tools"
     cat <<'EOF'
-# как в Jenkins: /ci/modules и /ci/tools → монорепа
+# как в Jenkins: /ci/modules → модули terraform, /ci/tools → генератор/скрипты
 mkdir -p /ci
 ln -sfn "$WORK_TF_CODE/modules" /ci/modules
-ln -sfn "$WORK_TF_CODE/tools" /ci/tools
+ln -sfn "$WORK_TF_TOOLS" /ci/tools
 
 echo "=== work: сценарий $WORK_SCENARIO ==="
 if [ "$WORK_SCENARIO" = openstack ] && [ "$WORK_TF_LAYOUT" = split ]; then
