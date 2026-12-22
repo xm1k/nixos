@@ -3,7 +3,7 @@
 # Автообновление Vault-токена (LDAP, da.smirnov / workpass).
 #   - токен лежит в ~/.vault-token (его же читает vault CLI);
 #   - таймер раз в час: токен жив и TTL > 3 дней → ничего; иначе renew; не вышло → новый логин;
-#   - без VPN (нет tun0) тихо выходит, а после `work-vpn` стартует сам;
+#   - если Vault недоступен (нет сети/VPN) — тихо выходит;
 #   - в интерактивном bash $VAULT_TOKEN перечитывается из файла перед каждым промптом,
 #     так что плейбуки, запущенные из shell, всегда видят свежий токен.
 #   `vault-refresh` — обновить руками, `vault-refresh -f` — принудительный перелогин.
@@ -16,18 +16,20 @@ let
 
   vault-refresh = pkgs.writeShellApplication {
     name = "vault-refresh";
-    runtimeInputs = [ pkgs.curl pkgs.jq pkgs.iproute2 pkgs.coreutils ];
+    runtimeInputs = [ pkgs.curl pkgs.jq pkgs.coreutils ];
     text = ''
       addr="${vaultAddr}"
       tokfile="$HOME/.vault-token"
       force=0; [ "''${1:-}" = "-f" ] && force=1
 
-      # Vault доступен только через tun0 и не через корпоративный прокси
-      if ! ip link show tun0 >/dev/null 2>&1; then
-        echo "vault-refresh: нет VPN (tun0), пропускаю" >&2
+      # Vault не ходит через корпоративный прокси
+      api() { curl -sS -m 15 --noproxy '*' "$@"; }
+
+      # Любой HTTP-ответ /sys/health = Vault доступен (коды 429/472/473/501/503 тоже ответ)
+      if ! curl -s -o /dev/null -m 10 --noproxy '*' "$addr/v1/sys/health"; then
+        echo "vault-refresh: Vault ($addr) недоступен, пропускаю" >&2
         exit 0
       fi
-      api() { curl -sS -m 15 --noproxy '*' "$@"; }
 
       save() {
         umask 077

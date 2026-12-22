@@ -1,4 +1,6 @@
-# work — поднять рабочий контейнер (ansible / molecule / terraform).
+# work — поднять рабочий контейнер (ansible / molecule / terraform / terraform_2).
+#   terraform_2 — новая схема openstack: rei_openstack/terraform/<env>/ + генератор
+#   rei_openstack/tools/tf_vars_generator (конфиг [конфиг] = имя окружения, напр. prod_nn).
 #   work [контейнер] [директория] [сценарий] [конфиг]
 # Без аргументов всё выбирается через gum. Секреты берутся из agenix
 # (/run/agenix/work_env, KEY=VALUE) и уходят в podman через --env-file,
@@ -32,13 +34,14 @@ vault_kv() {
 }
 
 # ---------- 1. контейнер ----------
-container=${1:-$(choose "Контейнер" ansible molecule terraform)}
+container=${1:-$(choose "Контейнер" ansible molecule terraform terraform_2)}
 [ -n "$container" ] || exit 1
 
 tls=()
 extra=()
 galaxy=""
 galaxy_extra=""
+tf_layout=""
 case "$container" in
   ansible)
     kind=ansible
@@ -64,13 +67,32 @@ case "$container" in
     extra=(--privileged)
     scenarios=(openstack shell)
     ;;
-  *) die "неизвестный контейнер: $container (ansible|molecule|terraform)" ;;
+  terraform_2)
+    kind=terraform
+    tf_layout="split"
+    image=artifactory-nn.atmosphere.yadro.com/re-docker-images/ci/jobenv/terraform_automation:2.1.0
+    mnt=/work
+    tls=(--tls-verify=false)
+    extra=(--privileged)
+    scenarios=(openstack shell)
+    ;;
+  *) die "неизвестный контейнер: $container (ansible|molecule|terraform|terraform_2)" ;;
 esac
 
 # terraform: в выбранной директории лежат обе репы
 tf_code=dovp-monorepo/rei/terraform
 tf_cfgs=rei_openstack/terraform
+tf_gen=rei_openstack/tools/tf_vars_generator/generate.py
+# terraform_2: окружения = каталоги rei_openstack/terraform/<env>/ с env.yaml
+tf_envs() {
+  find "$1/$tf_cfgs" -mindepth 2 -maxdepth 2 -name env.yaml -printf '%h\n' 2>/dev/null \
+    | xargs -r -n1 basename | sort
+}
 dir_ok() {
+  if [ "$tf_layout" = split ]; then
+    [ -d "$1/$tf_code/modules" ] && [ -f "$1/$tf_gen" ] && [ -n "$(tf_envs "$1")" ]
+    return
+  fi
   case "$kind" in
     terraform) [ -d "$1/$tf_code/modules" ] && [ -d "$1/$tf_cfgs" ] ;;
     *) return 0 ;;
@@ -89,6 +111,7 @@ else
     dir_ok "$d" && dirs+=("$d")
   done < <(find . -mindepth 1 -maxdepth 1 -type d ! -name '.*' -printf '%f\n' | sort)
   if [ ${#dirs[@]} -eq 0 ]; then
+    [ "$tf_layout" = split ] && die "в $PWD нет директории с $tf_code, $tf_gen и $tf_cfgs/<env>/"
     [ "$kind" = terraform ] && die "в $PWD нет директории, где лежат и $tf_code, и $tf_cfgs"
     die "в $PWD нет директорий"
   fi
@@ -100,7 +123,10 @@ else
   fi
 fi
 dir=$(realpath -e -- "$dir") || die "нет директории $dir"
-dir_ok "$dir" || die "в $dir нет $tf_code/modules и/или $tf_cfgs"
+if ! dir_ok "$dir"; then
+  [ "$tf_layout" = split ] && die "в $dir нет $tf_code/modules, $tf_gen или $tf_cfgs/<env>/env.yaml"
+  die "в $dir нет $tf_code/modules и/или $tf_cfgs"
+fi
 
 # ---------- 3. сценарий (только те, для которых есть файлы) ----------
 sc_req=playbooks/servers/servers-configure/requirements
@@ -114,7 +140,13 @@ for s in "${scenarios[@]}"; do
   case "$s" in
     servers-configure) [ -d "$dir/$sc_req" ] && avail+=("$s") ;;
     root) [ ${#root_req[@]} -gt 0 ] && avail+=("$s") ;;
-    openstack) [ -n "$(find "$dir/$tf_cfgs" -maxdepth 1 -name 'openstack_*.yaml' -print -quit)" ] && avail+=("$s") ;;
+    openstack)
+      if [ "$tf_layout" = split ]; then
+        avail+=("$s")
+      elif [ -n "$(find "$dir/$tf_cfgs" -maxdepth 1 -name 'openstack_*.yaml' -print -quit)" ]; then
+        avail+=("$s")
+      fi
+      ;;
     *) avail+=("$s") ;;
   esac
 done
@@ -132,7 +164,26 @@ fi
 
 # ---------- 4. terraform/openstack: стенд + секреты из Vault ----------
 cfg=""
-if [ "$scenario" = openstack ]; then
+if [ "$scenario" = openstack ] && [ "$tf_layout" = split ]; then
+  if [ -n "${4:-}" ]; then
+    cfg=$4
+  else
+    mapfile -t envs < <(tf_envs "$dir")
+    cfg=$(choose "Стенд" "${envs[@]}")
+    [ -n "$cfg" ] || exit 1
+  fi
+  env_file=$dir/$tf_cfgs/$cfg/env.yaml
+  [ -f "$env_file" ] || die "нет $env_file (есть: $(tf_envs "$dir" | tr '\n' ' '))"
+
+  os_location=$(yq -r '.openstack.openstack_location' "$env_file")
+  art_location=$(yq -r '.global.artifactory_location' "$env_file")
+  art_key=$(yq -r '.global.artifactory_key' "$env_file")
+
+  TF_VAR_os_password=$(vault_kv "Infra/OpenStack/$os_location/access" admin)
+  TF_BACKEND_TOKEN=$(vault_kv "Infra/Artifactory/$art_location" "$art_key")
+  export TF_VAR_os_password TF_BACKEND_TOKEN
+  extra+=(-e TF_VAR_os_password -e TF_BACKEND_TOKEN)
+elif [ "$scenario" = openstack ]; then
   if [ -n "${4:-}" ]; then
     cfg=$4
     [ -f "$dir/$tf_cfgs/$cfg" ] || cfg=openstack_${4}_CFG.yaml
@@ -207,7 +258,8 @@ unset -f galaxy_install
 echo "=== work: окружение готово ==="
 EOF
   else
-    printf 'WORK_TF_CODE=%q\nWORK_CFG=%q\n' "$mnt/$tf_code" "${cfg:+$mnt/$tf_cfgs/$cfg}"
+    printf 'WORK_TF_CODE=%q\nWORK_CFG=%q\nWORK_TF_LAYOUT=%q\nWORK_TF_GEN=%q\n' \
+      "$mnt/$tf_code" "${cfg:+$mnt/$tf_cfgs/$cfg}" "$tf_layout" "$mnt/$tf_gen"
     cat <<'EOF'
 # как в Jenkins: /ci/modules и /ci/tools → монорепа
 mkdir -p /ci
@@ -215,7 +267,23 @@ ln -sfn "$WORK_TF_CODE/modules" /ci/modules
 ln -sfn "$WORK_TF_CODE/tools" /ci/tools
 
 echo "=== work: сценарий $WORK_SCENARIO ==="
-if [ "$WORK_SCENARIO" = openstack ]; then
+if [ "$WORK_SCENARIO" = openstack ] && [ "$WORK_TF_LAYOUT" = split ]; then
+  echo "=== окружение: $WORK_CFG (генератор: $WORK_TF_GEN) ==="
+  # tfgen — отдельный скрипт, а не функция: функции не переживают `exec /bin/bash`
+  # как в новом terraform_openstack_apply_on-merge: generate.py <env_dir> --out <модуль>
+  printf '#!/bin/sh\nexec python3 %q %q --out %q\n' \
+    "$WORK_TF_GEN" "$WORK_CFG" "$WORK_TF_CODE/modules/openstack" > /usr/local/bin/tfgen
+  chmod +x /usr/local/bin/tfgen
+  if tfgen \
+    && cd "$WORK_TF_CODE/modules/openstack" \
+    && rm -rf .terraform .terraform.lock.hcl \
+    && terraform init -plugin-dir=/ci/terraform_plugins -backend-config="token=$TF_BACKEND_TOKEN" -reconfigure; then
+    echo "=== work: готово, дальше terraform plan / apply (os_password уже в TF_VAR_os_password) ==="
+    echo "=== после правки yaml: tfgen  (перегенерирует provider.tf + tfvars из $WORK_CFG, потом terraform plan) ==="
+  else
+    echo "=== work: подготовка упала, смотри вывод выше ===" >&2
+  fi
+elif [ "$WORK_SCENARIO" = openstack ]; then
   echo "=== конфиг: $WORK_CFG ==="
   if python3 /ci/tools/tf_vars_generator/generate.py -c "$WORK_CFG" \
     && cd "$WORK_TF_CODE/modules/openstack" \
