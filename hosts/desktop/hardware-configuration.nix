@@ -20,6 +20,20 @@
     enable32Bit = true;
   };
 
+  # Диагностика и мониторинг AMD/Vulkan. Сам драйвер предоставляет Mesa/RADV,
+  # отдельный проприетарный драйвер для RX 9070 XT не нужен.
+  environment.systemPackages = with pkgs; [
+    pciutils
+    vulkan-tools
+    mesa-demos
+    radeontop
+    # ROCm/HIP для вычислений и локального inference на RX 9070 XT.
+    rocmPackages.rocminfo
+    rocmPackages.amdsmi
+    llama-cpp-rocm
+    ollama-rocm
+  ];
+
   hardware.bluetooth = {
     enable = true;
     powerOnBoot = true;
