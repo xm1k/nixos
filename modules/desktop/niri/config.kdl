@@ -110,6 +110,7 @@ input {
 // Find more information on the wiki:
 // https://niri-wm.github.io/niri/Configuration:-Layout
 layer-rule {
+    // Keep wallpaper and the idle snow surface in the Overview backdrop.
     match namespace="^(noctalia-wallpaper|noctalia-plugin:xm1k/snow:snow)$"
     place-within-backdrop true
 }
