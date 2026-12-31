@@ -1,8 +1,8 @@
 {
   disko.devices = {
     disk = {
-      nyx-storage = {
-        device = "/dev/sda";
+      nvme-system = {
+        device = "/dev/nvme0n1";
         type = "disk";
         content = {
           type = "gpt";

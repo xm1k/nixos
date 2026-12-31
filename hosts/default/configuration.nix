@@ -188,7 +188,7 @@
 	users.users.xm1k = {
     isNormalUser = true;
     extraGroups = [ "wheel" "networkmanager" "video" "battery_ctl" "input" ];
-    initialPassword = "password";
+    initialPassword = "";
   };
 
   security.sudo.wheelNeedsPassword = false;
@@ -205,6 +205,10 @@
   services.displayManager.autoLogin.enable = true;
   services.displayManager.autoLogin.user = "xm1k";
   services.displayManager.defaultSession = "niri";
+
+  services.gnome.gnome-keyring.enable = true;
+  security.pam.services.sddm.enableGnomeKeyring = true;
+  security.pam.services.sddm-autologin.enableGnomeKeyring = true;
 
   services.getty.autologinUser = "xm1k";
 	services.upower.enable = true;
